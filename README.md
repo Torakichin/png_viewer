@@ -1,1 +1,2 @@
 # png_viewer
+フォルダ内pngをkindle風に表示するビューア

@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>画像書籍ビューア</title>
+<style>
+  :root { color-scheme: light; --accent:#e85b36; --toolbar-h:64px; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; width:100%; height:100%; }
+  body {
+    font-family: "Yu Gothic UI", "Meiryo", sans-serif;
+    color:#252525; background:#777b80; overflow:hidden;
+  }
+  button, input { font:inherit; }
+  button {
+    border:1px solid #c9c9c9; background:#fff; color:#333;
+    border-radius:6px; padding:8px 12px; cursor:pointer;
+  }
+  button:hover { background:#f5f5f5; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  .toolbar {
+    position:relative; z-index:5; height:var(--toolbar-h);
+    display:flex; align-items:center; gap:12px; padding:8px 14px;
+    background:#f7f7f7; border-bottom:1px solid #c9c9c9;
+    box-shadow:0 2px 5px #0002;
+  }
+  .brand { font-weight:700; white-space:nowrap; }
+  .toolbar .spacer { flex:1; }
+  .tool-group { display:flex; align-items:center; gap:8px; white-space:nowrap; }
+  .tool-label { font-size:13px; color:#555; }
+  input[type="range"] { accent-color:var(--accent); cursor:pointer; }
+  #zoomSlider { width:145px; }
+  #zoomValue { min-width:48px; text-align:right; font-variant-numeric:tabular-nums; }
+  #pageJump { width:66px; padding:7px 5px; border:1px solid #bbb; border-radius:5px; }
+  #pageTotal { min-width:60px; color:#555; font-variant-numeric:tabular-nums; }
+  .reader {
+    height:calc(100% - var(--toolbar-h)); overflow:auto;
+    background:#777b80; scroll-behavior:auto;
+  }
+  .empty {
+    max-width:680px; margin:7vh auto; padding:32px;
+    background:#fff; border-radius:12px; text-align:center;
+    box-shadow:0 5px 24px #0002;
+  }
+  .empty h1 { margin:0 0 12px; font-size:23px; }
+  .empty p { line-height:1.8; color:#555; }
+  .book-buttons {
+    display:flex; flex-wrap:wrap; gap:12px; justify-content:center;
+    margin:22px 0;
+  }
+  .book-btn {
+    background:var(--accent); color:#fff; border-color:var(--accent);
+    padding:12px 18px; font-weight:600; font-size:15px;
+  }
+  .book-btn:hover { background:#d44e2b; border-color:#d44e2b; }
+  .book-btn.active {
+    outline:3px solid #252525; outline-offset:2px;
+  }
+  .notice-box {
+    margin-top:16px; padding:12px 14px; text-align:left;
+    background:#f8f8f8; border:1px solid #e0e0e0; border-radius:8px;
+    font-size:13px; color:#555; line-height:1.7;
+  }
+  .notice-box code {
+    background:#ececec; padding:2px 5px; border-radius:4px;
+  }
+  #pages { display:flex; flex-direction:column; align-items:flex-start; padding:12px 0 48px; }
+  .page-card {
+    position:relative; flex:none; overflow:hidden; background:#fff;
+    margin:0 auto 12px; box-shadow:0 2px 12px #0004;
+  }
+  .page-card img {
+    position:absolute; display:block; max-width:none; height:auto;
+    user-select:none; -webkit-user-drag:none; pointer-events:none;
+  }
+  .page-number {
+    position:absolute; right:10px; bottom:7px; z-index:1;
+    color:#888; background:#ffffffb8; border-radius:3px;
+    padding:2px 5px; font-size:11px; pointer-events:none;
+  }
+  .status {
+    position:fixed; left:12px; bottom:12px; z-index:8;
+    color:#fff; background:#222c; padding:6px 10px; border-radius:6px;
+    font-size:12px; pointer-events:none;
+  }
+  .settings {
+    position:fixed; right:14px; top:calc(var(--toolbar-h) + 10px); z-index:6;
+    width:min(310px, calc(100vw - 28px)); max-height:calc(100vh - 100px);
+    overflow:auto; background:#fff; border:1px solid #ccc; border-radius:10px;
+    box-shadow:0 5px 22px #0003; padding:15px; display:none;
+  }
+  .settings.open { display:block; }
+  .settings h2 { margin:0 0 12px; font-size:17px; }
+  .setting { margin:12px 0; }
+  .setting label { display:flex; justify-content:space-between; gap:8px; font-size:13px; margin-bottom:5px; }
+  .setting input { width:100%; }
+  .setting small { display:block; color:#777; line-height:1.5; margin-top:3px; }
+  .settings-actions { display:flex; gap:8px; justify-content:flex-end; margin-top:14px; }
+  .hidden { display:none !important; }
+  @media (max-width:850px) {
+    .toolbar { gap:7px; padding:7px; }
+    .brand { display:none; }
+    #zoomSlider { width:90px; }
+    .tool-label { font-size:12px; }
+    button { padding:7px 9px; }
+  }
+  @media (max-width:560px) {
+    :root { --toolbar-h:104px; }
+    .toolbar { height:var(--toolbar-h); flex-wrap:wrap; align-content:center; }
+    .toolbar .spacer { display:none; }
+    .tool-group { gap:5px; }
+    #zoomSlider { width:95px; }
+    .reader { height:calc(100% - var(--toolbar-h)); }
+  }
+</style>
+</head>
+<body>
+<header class="toolbar">
+  <div class="brand">画像書籍ビューア</div>
+  <button id="showBooksButton">書籍一覧</button>
+  <div class="tool-group">
+    <span class="tool-label">表示倍率</span>
+    <input id="zoomSlider" type="range" min="50" max="200" step="5" value="100">
+    <span id="zoomValue">100%</span>
+  </div>
+  <div class="spacer"></div>
+  <div class="tool-group">
+    <span class="tool-label">ページ</span>
+    <input id="pageJump" type="number" min="1" value="1" disabled>
+    <span id="pageTotal">/ 0</span>
+    <button id="goPage" disabled>移動</button>
+  </div>
+  <button id="settingsButton" disabled>画像調整</button>
+</header>
+
+<main id="reader" class="reader">
+  <section id="emptyState" class="empty">
+    <h1>書籍を選択してください</h1>
+    <p>ボタンを押すと、該当フォルダ内の <code>.png</code> 画像を読み込みます。</p>
+    <div id="bookButtons" class="book-buttons"></div>
+    <div class="notice-box">
+      <strong>対応しているファイル名例（自動探索）：</strong><br>
+      <code>1.png</code>〜<code>999.png</code>、<code>001.png</code>〜<code>999.png</code>、<code>0001.png</code>〜<code>9999.png</code>、<br>
+      <code>スクリーンショット (1).png</code>〜<code>スクリーンショット (9999).png</code><br>
+      ※ 別の命名規則の場合は <code>buildCandidateNames()</code> にパターンを追加できます。
+    </div>
+  </section>
+  <div id="pages"></div>
+</main>
+
+<div id="status" class="status hidden"></div>
+
+<aside id="settings" class="settings">
+  <h2>画像の切り抜き調整</h2>
+  <p style="font-size:12px;color:#666;line-height:1.6;margin:0 0 10px">
+    書籍ページ以外の余白やビューアの操作部分を除外します。全画像に同じ設定を適用します。
+  </p>
+  <div class="setting">
+    <label><span>左端の除外</span><strong id="leftValue">12%</strong></label>
+    <input id="cropLeft" type="range" min="0" max="30" step="0.5" value="12">
+  </div>
+  <div class="setting">
+    <label><span>右端の除外</span><strong id="rightValue">12%</strong></label>
+    <input id="cropRight" type="range" min="0" max="30" step="0.5" value="12">
+  </div>
+  <div class="setting">
+    <label><span>上端の除外</span><strong id="topValue">4%</strong></label>
+    <input id="cropTop" type="range" min="0" max="20" step="0.5" value="4">
+  </div>
+  <div class="setting">
+    <label><span>下端の除外</span><strong id="bottomValue">0%</strong></label>
+    <input id="cropBottom" type="range" min="0" max="20" step="0.5" value="0">
+  </div>
+  <div class="setting">
+    <label><span>左右の分割位置</span><strong id="splitValue">50%</strong></label>
+    <input id="splitPosition" type="range" min="45" max="55" step="0.5" value="50">
+    <small>中央からずれている場合に調整してください。</small>
+  </div>
+  <div class="settings-actions">
+    <button id="resetCrop">初期値に戻す</button>
+    <button id="closeSettings">閉じる</button>
+  </div>
+</aside>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const bookButtonsEl = $("bookButtons");
+  const pagesEl = $("pages");
+  const reader = $("reader");
+  const emptyState = $("emptyState");
+  const statusEl = $("status");
+
+  // 同じフォルダにある書籍フォルダ名
+  const BOOK_FOLDERS = [
+    "ゼロからのデータ基盤 Snowflake実践ガイド",
+    "なぜ？がわかるデータベース"
+  ];
+
+  let currentBookName = "";
+  let imageItems = []; // { name, url }
+  let pageElements = [];
+  let zoom = 1;
+  let currentPage = 1;
+  let observer = null;
+  let resizeTimer = null;
+  let statusTimer = null;
+
+  const cropDefaults = { left:12, right:12, top:4, bottom:0, split:50 };
+  const crop = { ...cropDefaults };
+
+  function numericSort(a, b) {
+    const an = a.name.match(/\d+/g);
+    const bn = b.name.match(/\d+/g);
+    const av = an ? Number(an[an.length - 1]) : NaN;
+    const bv = bn ? Number(bn[bn.length - 1]) : NaN;
+    if (Number.isFinite(av) && Number.isFinite(bv) && av !== bv) return av - bv;
+    return a.name.localeCompare(b.name, "ja", { numeric:true, sensitivity:"base" });
+  }
+
+  function showStatus(message, autoHideMs = 3500) {
+    clearTimeout(statusTimer);
+    statusEl.textContent = message;
+    statusEl.classList.remove("hidden");
+    if (autoHideMs > 0) {
+      statusTimer = setTimeout(() => statusEl.classList.add("hidden"), autoHideMs);
+    }
+  }
+
+  function updatePageControls() {
+    $("pageJump").max = Math.max(1, pageElements.length);
+    $("pageJump").value = currentPage;
+    $("pageTotal").textContent = `/ ${pageElements.length}`;
+    $("pageJump").disabled = pageElements.length === 0;
+    $("goPage").disabled = pageElements.length === 0;
+  }
+
+  function setCurrentPage(page) {
+    if (!pageElements.length) return;
+    currentPage = Math.max(1, Math.min(pageElements.length, page));
+    $("pageJump").value = currentPage;
+    try {
+      const key = "imageBookPosition:" + (currentBookName || "book");
+      localStorage.setItem(key, String(currentPage));
+    } catch (_) {}
+  }
+
+  function renderBookButtons() {
+    bookButtonsEl.innerHTML = "";
+    BOOK_FOLDERS.forEach((folderName) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "book-btn";
+      btn.textContent = folderName;
+      btn.dataset.bookName = folderName;
+      if (folderName === currentBookName) btn.classList.add("active");
+      btn.addEventListener("click", () => loadBook(folderName));
+      bookButtonsEl.appendChild(btn);
+    });
+  }
+
+  function buildCandidateNames() {
+    const names = [];
+    for (let i = 1; i <= 999; i++) {
+      names.push(`${i}.png`);
+      names.push(`${String(i).padStart(3, "0")}.png`);
+    }
+    for (let i = 1; i <= 9999; i++) {
+      names.push(`${String(i).padStart(4, "0")}.png`);
+      names.push(`スクリーンショット (${i}).png`);
+    }
+    return names;
+  }
+
+  function checkPngExists(url) {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => resolve(true);
+      img.onerror = () => resolve(false);
+      img.src = url;
+    });
+  }
+
+  async function findPngFilesInFolder(folderName, onProgress) {
+    const candidates = buildCandidateNames();
+    const found = [];
+    const concurrency = 24;
+    let index = 0;
+    let checked = 0;
+
+    async function worker() {
+      while (index < candidates.length) {
+        const currentIndex = index++;
+        const fileName = candidates[currentIndex];
+        const url = `./${encodeURIComponent(folderName)}/${encodeURIComponent(fileName)}`;
+        const ok = await checkPngExists(url);
+        if (ok) {
+          found.push({ name: fileName, url });
+        }
+        checked++;
+        if (onProgress && checked % 200 === 0) {
+          onProgress(checked, candidates.length, found.length);
+        }
+      }
+    }
+
+    const workers = Array.from({ length: concurrency }, () => worker());
+    await Promise.all(workers);
+    found.sort(numericSort);
+    return found;
+  }
+
+  async function loadBook(folderName) {
+    showStatus(`「${folderName}」のPNG画像を探索中...`, 0);
+    const items = await findPngFilesInFolder(folderName, (checked, total, count) => {
+      showStatus(`「${folderName}」探索中... (${checked}/${total} / 発見: ${count}枚)`, 0);
+    });
+
+    if (!items.length) {
+      showStatus(`「${folderName}」内に該当する .png 画像が見つかりませんでした。`);
+      alert(`「${folderName}」内に該当する .png 画像が見つかりませんでした。\n別のファイル名の場合は buildCandidateNames() を調整してください。`);
+      return;
+    }
+
+    currentBookName = folderName;
+    imageItems = items;
+    document.querySelectorAll(".book-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.bookName === currentBookName);
+    });
+
+    let savedPage = 1;
+    try {
+      const raw = localStorage.getItem("imageBookPosition:" + currentBookName);
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed) && parsed >= 1) savedPage = parsed;
+    } catch (_) {}
+
+    currentPage = 1;
+    renderAllPages();
+    reader.scrollTop = 0;
+
+    if (savedPage > 1 && savedPage <= pageElements.length) {
+      requestAnimationFrame(() => goToPage(savedPage));
+    }
+  }
+
+  function buildPage(item, pageIndex, side) {
+    const card = document.createElement("div");
+    card.className = "page-card";
+    card.dataset.page = String(pageIndex + 1);
+    card.dataset.side = side;
+
+    const img = document.createElement("img");
+    img.alt = `${item.name} - ページ ${pageIndex + 1}`;
+    img.loading = pageIndex < 4 ? "eager" : "lazy";
+    img.decoding = "async";
+    img.src = item.url;
+    img.draggable = false;
+    img.addEventListener("load", () => applyCrop(), { once: true });
+    card.appendChild(img);
+
+    const number = document.createElement("span");
+    number.className = "page-number";
+    number.textContent = String(pageIndex + 1);
+    card.appendChild(number);
+
+    return card;
+  }
+
+  function applyCrop() {
+    const left = crop.left / 100;
+    const right = crop.right / 100;
+    const top = crop.top / 100;
+    const bottom = crop.bottom / 100;
+    const usableWidth = 1 - left - right;
+    const usableHeight = 1 - top - bottom;
+    const split = crop.split / 100;
+
+    if (usableWidth <= 0.2 || usableHeight <= 0.5 || split <= 0 || split >= 1) return;
+
+    const leftWidth = usableWidth * split;
+    const rightWidth = usableWidth * (1 - split);
+
+    pageElements.forEach((card) => {
+      const side = card.dataset.side;
+      const halfWidth = side === "left" ? leftWidth : rightWidth;
+      const startX = side === "left" ? left : left + leftWidth;
+
+      const img = card.querySelector("img");
+      const naturalW = img.naturalWidth || 1649;
+      const naturalH = img.naturalHeight || 926;
+      const sourceRatio = naturalW / naturalH;
+      const pageRatio = sourceRatio * halfWidth / usableHeight;
+
+      card.style.width = `${Math.max(220, Math.min(1200, getBasePageWidth() * zoom))}px`;
+      card.style.aspectRatio = String(pageRatio);
+
+      img.style.width = `${100 / halfWidth}%`;
+      img.style.left = `${-startX / halfWidth * 100}%`;
+      img.style.top = `${-top / usableHeight * 100}%`;
+    });
+  }
+
+  function getBasePageWidth() {
+    return Math.max(260, Math.min(window.innerWidth - 48, 1050));
+  }
+
+  function renderAllPages() {
+    pagesEl.innerHTML = "";
+    pageElements = [];
+    if (observer) observer.disconnect();
+
+    const fragment = document.createDocumentFragment();
+    imageItems.forEach((item, imageIndex) => {
+      const leftPage = buildPage(item, imageIndex * 2, "left");
+      const rightPage = buildPage(item, imageIndex * 2 + 1, "right");
+      pageElements.push(leftPage, rightPage);
+      fragment.append(leftPage, rightPage);
+    });
+    pagesEl.appendChild(fragment);
+
+    observer = new IntersectionObserver((entries) => {
+      let best = null;
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const rect = entry.target.getBoundingClientRect();
+        const distance = Math.abs((rect.top + rect.bottom) / 2 - reader.getBoundingClientRect().top - reader.clientHeight / 2);
+        if (!best || distance < best.distance) {
+          best = { page:Number(entry.target.dataset.page), distance };
+        }
+      }
+      if (best) setCurrentPage(best.page);
+    }, { root:reader, threshold:[0, 0.15, 0.5] });
+
+    pageElements.forEach((card) => observer.observe(card));
+    applyCrop();
+    updatePageControls();
+    emptyState.classList.add("hidden");
+    $("settingsButton").disabled = false;
+    showStatus(`「${currentBookName}」：${imageItems.length}枚のPNGを読み込みました（全${pageElements.length}ページ）`);
+  }
+
+  function goToPage(page) {
+    if (!pageElements.length) return;
+    const target = Math.max(1, Math.min(pageElements.length, Math.floor(Number(page) || 1)));
+    const el = pageElements[target - 1];
+    el.scrollIntoView({ behavior:"auto", block:"start" });
+    setCurrentPage(target);
+  }
+
+  $("showBooksButton").addEventListener("click", () => {
+    emptyState.classList.remove("hidden");
+    reader.scrollTop = 0;
+  });
+
+  $("zoomSlider").addEventListener("input", (e) => {
+    const oldPage = currentPage;
+    zoom = Number(e.target.value) / 100;
+    $("zoomValue").textContent = `${e.target.value}%`;
+    applyCrop();
+    requestAnimationFrame(() => goToPage(oldPage));
+  });
+
+  $("goPage").addEventListener("click", () => goToPage($("pageJump").value));
+  $("pageJump").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") goToPage($("pageJump").value);
+  });
+
+  $("settingsButton").addEventListener("click", () => $("settings").classList.toggle("open"));
+  $("closeSettings").addEventListener("click", () => $("settings").classList.remove("open"));
+
+  const settingMap = [
+    ["cropLeft","left","leftValue"], ["cropRight","right","rightValue"],
+    ["cropTop","top","topValue"], ["cropBottom","bottom","bottomValue"],
+    ["splitPosition","split","splitValue"]
+  ];
+  settingMap.forEach(([inputId, key, valueId]) => {
+    $(inputId).addEventListener("input", (e) => {
+      crop[key] = Number(e.target.value);
+      $(valueId).textContent = `${crop[key]}%`;
+      applyCrop();
+    });
+  });
+
+  $("resetCrop").addEventListener("click", () => {
+    Object.assign(crop, cropDefaults);
+    settingMap.forEach(([inputId, key, valueId]) => {
+      $(inputId).value = crop[key];
+      $(valueId).textContent = `${crop[key]}%`;
+    });
+    applyCrop();
+  });
+
+  window.addEventListener("resize", () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(applyCrop, 100);
+  });
+
+  window.addEventListener("keydown", (e) => {
+    if (e.target.matches("input")) return;
+    if (e.key === "ArrowRight" || e.key === "ArrowDown") goToPage(currentPage + 1);
+    if (e.key === "ArrowLeft" || e.key === "ArrowUp") goToPage(currentPage - 1);
+  });
+
+  renderBookButtons();
+})();
+</script>
+</body>
+</html>

@@ -57,13 +57,10 @@
   .book-btn.active {
     outline:3px solid #252525; outline-offset:2px;
   }
-  .notice-box {
-    margin-top:16px; padding:12px 14px; text-align:left;
-    background:#f8f8f8; border:1px solid #e0e0e0; border-radius:8px;
-    font-size:13px; color:#555; line-height:1.7;
-  }
-  .notice-box code {
-    background:#ececec; padding:2px 5px; border-radius:4px;
+  .error-note {
+    margin-top:14px; padding:12px 14px; text-align:left;
+    background:#fff5f5; border:1px solid #f0b8b8; border-radius:8px;
+    font-size:13px; color:#8a1f1f; line-height:1.7;
   }
   #pages { display:flex; flex-direction:column; align-items:flex-start; padding:12px 0 48px; }
   .page-card {
@@ -119,6 +116,7 @@
 <header class="toolbar">
   <div class="brand">画像書籍ビューア</div>
   <button id="showBooksButton">書籍一覧</button>
+  <button id="reloadBooksButton">再読込</button>
   <div class="tool-group">
     <span class="tool-label">表示倍率</span>
     <input id="zoomSlider" type="range" min="50" max="200" step="5" value="100">
@@ -137,14 +135,11 @@
 <main id="reader" class="reader">
   <section id="emptyState" class="empty">
     <h1>書籍を選択してください</h1>
-    <p>ボタンを押すと、該当フォルダ内の <code>.png</code> 画像を読み込みます。</p>
-    <div id="bookButtons" class="book-buttons"></div>
-    <div class="notice-box">
-      <strong>対応しているファイル名例（自動探索）：</strong><br>
-      <code>1.png</code>〜<code>999.png</code>、<code>001.png</code>〜<code>999.png</code>、<code>0001.png</code>〜<code>9999.png</code>、<br>
-      <code>スクリーンショット (1).png</code>〜<code>スクリーンショット (9999).png</code><br>
-      ※ 別の命名規則の場合は <code>buildCandidateNames()</code> にパターンを追加できます。
+    <p>このHTMLファイルと同じ階層にあるフォルダを自動検出し、ボタンとして表示します。</p>
+    <div id="bookButtons" class="book-buttons">
+      <span>フォルダを検索中...</span>
     </div>
+    <div id="errorNote" class="error-note hidden"></div>
   </section>
   <div id="pages"></div>
 </main>
@@ -187,16 +182,18 @@
 (() => {
   const $ = (id) => document.getElementById(id);
   const bookButtonsEl = $("bookButtons");
+  const errorNoteEl = $("errorNote");
   const pagesEl = $("pages");
   const reader = $("reader");
   const emptyState = $("emptyState");
   const statusEl = $("status");
 
-  // 同じフォルダにある書籍フォルダ名
-  const BOOK_FOLDERS = [
-    "ゼロからのデータ基盤 Snowflake実践ガイド",
-    "なぜ？がわかるデータベース"
-  ];
+  // GitHub Pages 以外の環境から開く場合のフォールバック設定
+  const FALLBACK_GITHUB = {
+    owner: "torakichin",
+    repo: "png_viewer",
+    basePath: ""
+  };
 
   let currentBookName = "";
   let imageItems = []; // { name, url }
@@ -209,6 +206,58 @@
 
   const cropDefaults = { left:12, right:12, top:4, bottom:0, split:50 };
   const crop = { ...cropDefaults };
+
+  function detectGitHubRepoInfo() {
+    const host = window.location.hostname;
+    const pathname = decodeURIComponent(window.location.pathname);
+
+    if (host.endsWith(".github.io")) {
+      const owner = host.replace(/\.github\.io$/i, "");
+      const segments = pathname.split("/").filter(Boolean);
+      const repo = segments[0] || `${owner}.github.io`;
+      // HTMLファイルがサブフォルダ内にある場合も親ディレクトリを基準にする
+      const rest = segments.slice(1);
+      if (rest.length > 0 && /\.[a-z0-9]+$/i.test(rest[rest.length - 1])) {
+        rest.pop();
+      }
+      return {
+        owner,
+        repo,
+        basePath: rest.join("/")
+      };
+    }
+    return FALLBACK_GITHUB;
+  }
+
+  function encodeRepoPath(path) {
+    if (!path) return "";
+    return path
+      .split("/")
+      .filter(Boolean)
+      .map((seg) => encodeURIComponent(seg))
+      .join("/");
+  }
+
+  async function fetchGitHubContents(subPath = "") {
+    const { owner, repo, basePath } = detectGitHubRepoInfo();
+    const fullPath = [basePath, subPath].filter(Boolean).join("/");
+    const encodedPath = encodeRepoPath(fullPath);
+    const apiUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents${encodedPath ? "/" + encodedPath : ""}`;
+
+    const res = await fetch(apiUrl, {
+      headers: { "Accept": "application/vnd.github+json" },
+      cache: "no-store"
+    });
+
+    if (!res.ok) {
+      throw new Error(`GitHub API エラー (HTTP ${res.status})`);
+    }
+    const data = await res.json();
+    if (!Array.isArray(data)) {
+      throw new Error("ディレクトリ情報の取得に失敗しました。");
+    }
+    return data;
+  }
 
   function numericSort(a, b) {
     const an = a.name.match(/\d+/g);
@@ -246,102 +295,85 @@
     } catch (_) {}
   }
 
-  function renderBookButtons() {
-    bookButtonsEl.innerHTML = "";
-    BOOK_FOLDERS.forEach((folderName) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "book-btn";
-      btn.textContent = folderName;
-      btn.dataset.bookName = folderName;
-      if (folderName === currentBookName) btn.classList.add("active");
-      btn.addEventListener("click", () => loadBook(folderName));
-      bookButtonsEl.appendChild(btn);
-    });
-  }
+  async function discoverBooks() {
+    bookButtonsEl.innerHTML = "<span>フォルダを検索中...</span>";
+    errorNoteEl.classList.add("hidden");
 
-  function buildCandidateNames() {
-    const names = [];
-    for (let i = 1; i <= 999; i++) {
-      names.push(`${i}.png`);
-      names.push(`${String(i).padStart(3, "0")}.png`);
-    }
-    for (let i = 1; i <= 9999; i++) {
-      names.push(`${String(i).padStart(4, "0")}.png`);
-      names.push(`スクリーンショット (${i}).png`);
-    }
-    return names;
-  }
+    try {
+      const items = await fetchGitHubContents("");
+      const folders = items
+        .filter((item) => item.type === "dir" && !item.name.startsWith("."))
+        .map((item) => item.name)
+        .sort((a, b) => a.localeCompare(b, "ja", { numeric:true, sensitivity:"base" }));
 
-  function checkPngExists(url) {
-    return new Promise((resolve) => {
-      const img = new Image();
-      img.onload = () => resolve(true);
-      img.onerror = () => resolve(false);
-      img.src = url;
-    });
-  }
-
-  async function findPngFilesInFolder(folderName, onProgress) {
-    const candidates = buildCandidateNames();
-    const found = [];
-    const concurrency = 24;
-    let index = 0;
-    let checked = 0;
-
-    async function worker() {
-      while (index < candidates.length) {
-        const currentIndex = index++;
-        const fileName = candidates[currentIndex];
-        const url = `./${encodeURIComponent(folderName)}/${encodeURIComponent(fileName)}`;
-        const ok = await checkPngExists(url);
-        if (ok) {
-          found.push({ name: fileName, url });
-        }
-        checked++;
-        if (onProgress && checked % 200 === 0) {
-          onProgress(checked, candidates.length, found.length);
-        }
+      bookButtonsEl.innerHTML = "";
+      if (!folders.length) {
+        bookButtonsEl.innerHTML = "<span>同じ階層にフォルダが見つかりませんでした。</span>";
+        return;
       }
-    }
 
-    const workers = Array.from({ length: concurrency }, () => worker());
-    await Promise.all(workers);
-    found.sort(numericSort);
-    return found;
+      folders.forEach((folderName) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "book-btn";
+        btn.textContent = folderName;
+        btn.dataset.bookName = folderName;
+        if (folderName === currentBookName) btn.classList.add("active");
+        btn.addEventListener("click", () => loadBook(folderName));
+        bookButtonsEl.appendChild(btn);
+      });
+    } catch (err) {
+      bookButtonsEl.innerHTML = "<span>フォルダ一覧を取得できませんでした。</span>";
+      errorNoteEl.innerHTML =
+        `<strong>取得失敗：</strong> ${err.message}<br>` +
+        `※ プライベートリポジトリの場合は GitHub API から一覧を取得できないため、Public リポジトリに設定してください。`;
+      errorNoteEl.classList.remove("hidden");
+    }
   }
 
   async function loadBook(folderName) {
-    showStatus(`「${folderName}」のPNG画像を探索中...`, 0);
-    const items = await findPngFilesInFolder(folderName, (checked, total, count) => {
-      showStatus(`「${folderName}」探索中... (${checked}/${total} / 発見: ${count}枚)`, 0);
-    });
-
-    if (!items.length) {
-      showStatus(`「${folderName}」内に該当する .png 画像が見つかりませんでした。`);
-      alert(`「${folderName}」内に該当する .png 画像が見つかりませんでした。\n別のファイル名の場合は buildCandidateNames() を調整してください。`);
-      return;
-    }
-
-    currentBookName = folderName;
-    imageItems = items;
-    document.querySelectorAll(".book-btn").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.bookName === currentBookName);
-    });
-
-    let savedPage = 1;
+    showStatus(`「${folderName}」のPNG画像一覧を取得中...`, 0);
     try {
-      const raw = localStorage.getItem("imageBookPosition:" + currentBookName);
-      const parsed = Number(raw);
-      if (Number.isFinite(parsed) && parsed >= 1) savedPage = parsed;
-    } catch (_) {}
+      const items = await fetchGitHubContents(folderName);
+      const imageFiles = items
+        .filter((item) => item.type === "file" && /\.(png|jpe?g|webp)$/i.test(item.name))
+        .map((item) => ({
+          name: item.name,
+          // GitHub Pages 上の相対パスを優先使用（高速・CDN配信）
+          url: `./${encodeURIComponent(folderName)}/${encodeURIComponent(item.name)}`
+        }))
+        .sort(numericSort);
 
-    currentPage = 1;
-    renderAllPages();
-    reader.scrollTop = 0;
+      if (!imageFiles.length) {
+        showStatus(`「${folderName}」内に画像ファイルが見つかりませんでした。`);
+        alert(`「${folderName}」内に画像ファイルが見つかりませんでした。`);
+        return;
+      }
 
-    if (savedPage > 1 && savedPage <= pageElements.length) {
-      requestAnimationFrame(() => goToPage(savedPage));
+      currentBookName = folderName;
+      imageItems = imageFiles;
+
+      document.querySelectorAll(".book-btn").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.bookName === currentBookName);
+      });
+
+      let savedPage = 1;
+      try {
+        const raw = localStorage.getItem("imageBookPosition:" + currentBookName);
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed) && parsed >= 1) savedPage = parsed;
+      } catch (_) {}
+
+      currentPage = 1;
+      renderAllPages();
+      reader.scrollTop = 0;
+
+      if (savedPage > 1 && savedPage <= pageElements.length) {
+        requestAnimationFrame(() => goToPage(savedPage));
+      }
+    } catch (err) {
+      showStatus("画像一覧の取得に失敗しました。");
+      alert(`「${folderName}」の画像一覧を取得できませんでした。\n(${err.message})`);
     }
   }
 
@@ -438,7 +470,7 @@
     updatePageControls();
     emptyState.classList.add("hidden");
     $("settingsButton").disabled = false;
-    showStatus(`「${currentBookName}」：${imageItems.length}枚のPNGを読み込みました（全${pageElements.length}ページ）`);
+    showStatus(`「${currentBookName}」：${imageItems.length}枚の画像を読み込みました（全${pageElements.length}ページ）`);
   }
 
   function goToPage(page) {
@@ -452,6 +484,10 @@
   $("showBooksButton").addEventListener("click", () => {
     emptyState.classList.remove("hidden");
     reader.scrollTop = 0;
+  });
+
+  $("reloadBooksButton").addEventListener("click", () => {
+    discoverBooks();
   });
 
   $("zoomSlider").addEventListener("input", (e) => {
@@ -503,7 +539,7 @@
     if (e.key === "ArrowLeft" || e.key === "ArrowUp") goToPage(currentPage - 1);
   });
 
-  renderBookButtons();
+  discoverBooks();
 })();
 </script>
 </body>
